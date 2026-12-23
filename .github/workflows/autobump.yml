@@ -1,5 +1,4 @@
-# brew tap-new uses this file to generate an autobump workflow for the new tap
-name: brew bump
+name: Update cask
 
 on:
   push:
@@ -10,6 +9,7 @@ on:
   schedule:
     # Every day at 21:45 UTC
     - cron: 45 21 * * *
+  workflow_dispatch:
 
 permissions: {}
 
@@ -18,24 +18,39 @@ defaults:
     shell: bash -xeuo pipefail {0}
 
 jobs:
-  autobump:
+  update:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
     steps:
-      - name: Set up Homebrew
-        id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+      - uses: actions/checkout@v4
 
-      - name: Set up git
-        id: git_setup
-        uses: Homebrew/actions/git-user-config@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
-
-      - name: Bump formulae and casks
+      - name: Update Freefall cask from upstream release
         env:
-          HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_GIT_COMMITTER_NAME: ${{ steps.git_setup.outputs.name }}
-          HOMEBREW_GIT_COMMITTER_EMAIL: ${{ steps.git_setup.outputs.email }}
-          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
-        run: brew bump --no-fork --open-pr --bump-synced --tap="$TAP_NAME"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$(gh api repos/walidboulanouar/freefall/releases/latest --jq .tag_name)"
+          version="${tag#v}"
+          sha="$(gh release download "$tag" -R walidboulanouar/freefall -p SHA256SUMS -O - |
+            awk '$2 == "Freefall-macOS.dmg" { print $1 }')"
+          test -n "$sha"
+          python3 - "$version" "$sha" <<'PY'
+          import re
+          import sys
+
+          version, sha = sys.argv[1:]
+          path = "Casks/freefall.rb"
+          text = open(path).read()
+          text = re.sub(r'(?m)^  version ".*"$', f'  version "{version}"', text, count=1)
+          text = re.sub(r'(?m)^  sha256 ".*"$', f'  sha256 "{sha}"', text, count=1)
+          open(path, "w").write(text)
+          PY
+          if git diff --quiet; then
+            echo "Cask is up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/freefall.rb
+          git commit -m "Update Freefall to ${version}"
+          git push
